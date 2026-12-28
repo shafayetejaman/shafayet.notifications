@@ -62,6 +62,22 @@ The service stores its state in `~/.local/state/omarchy/`:
 
 History limit is 10 entries (configurable via `historyLimit` property in Service.qml).
 
+## Notification Center Keybinds
+
+When the notification center popup is open (search field focused):
+
+| Key | Action |
+|-----|--------|
+| `Ctrl+J` / `Ctrl+Down` | Select next notification |
+| `Ctrl+K` / `Ctrl+Up` | Select previous notification |
+| `Enter` | Dismiss selected notification |
+| `Ctrl+Enter` | Invoke selected live notification action (same as clicking the toast action / open app) |
+| `Ctrl+Backspace` / `Ctrl+Delete` | Clear all notifications |
+| `Esc` | Clear search (if active), otherwise close popup |
+| `Click` (tile) | Dismiss notification |
+| `Click` (X) | Close popup |
+| `Right Click` (bar icon) | Toggle DND |
+
 ## IPC API
 
 Available via `omarchy-ipc notifications <command>` or `qs ipc notifications <command>`:

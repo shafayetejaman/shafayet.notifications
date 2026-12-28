@@ -30,7 +30,7 @@ BarWidget {
   readonly property bool opened: popupOpen
   property bool unread: false
   function open() { popupOpen = true }
-  function close() { popupOpen = false }
+  function close() { root.unread = false; popupOpen = false }
   function markUnread() {
     if (!root.popupOpen && root.liveCount > 0) root.unread = true
   }
@@ -47,13 +47,87 @@ BarWidget {
   property var filteredRows: []
   property ListModel rowsModel: ListModel {}
   property var historyRows: []
+  property int selectedIndex: -1
+  property string pendingDismissKey: "" 
+
+  function clampSelection() {
+    if (root.rowsModel.count <= 0) {
+      root.selectedIndex = -1
+      return
+    }
+    if (root.selectedIndex < 0) root.selectedIndex = 0
+    if (root.selectedIndex >= root.rowsModel.count) root.selectedIndex = root.rowsModel.count - 1
+  }
+
+  function moveSelection(delta) {
+    if (root.rowsModel.count <= 0) {
+      root.selectedIndex = -1
+      return
+    }
+    if (root.selectedIndex < 0) {
+      root.selectedIndex = delta > 0 ? 0 : root.rowsModel.count - 1
+    } else {
+      var next = root.selectedIndex + delta
+      var max = root.rowsModel.count - 1
+      if (next < 0) next = 0
+      if (next > max) next = max
+      root.selectedIndex = next
+    }
+    listView.positionViewAtIndex(root.selectedIndex, ListView.Contain)
+  }
+
+  function selectedRow() {
+    if (root.selectedIndex < 0 || root.selectedIndex >= root.rowsModel.count) return null
+    return root.rowsModel.get(root.selectedIndex)
+  }
+
+  function triggerSelected() {
+    var row = selectedRow()
+    if (!row) return
+    var key = String(row.rowKey || "")
+    if (!key || root.isExitingKey(key)) return
+    // Let the visible delegate run its exit animation first; it will call dismissRow().
+    root.pendingDismissKey = key
+    pendingDismissFallback.key = key
+    pendingDismissFallback.restart()
+  }
+
+  function invokeSelected() {
+    var row = selectedRow()
+    if (!row) return
+    if (row.isLive && root.notificationService && typeof root.notificationService.invokePopupDefault === "function") {
+      var idx = Number(row.sourceIndex)
+      if (idx >= 0) root.notificationService.invokePopupDefault(idx)
+      return
+    }
+    // History rows have no live action; dismiss is the only meaningful action.
+  }
 
   property var _exitingKeys: ({})
   property var _animateKeys: ({})
+  property bool _suppressInsertAnimation: false
   property Timer animateKeyExpiry: Timer {
     interval: 2000
     repeat: false
     onTriggered: root._animateKeys = ({})
+  }
+
+  // Fallback for keyboard-triggered dismiss if the target delegate is not
+  // currently instantiated by the ListView (out of viewport).
+  Timer {
+    id: pendingDismissFallback
+    property string key: ""
+    interval: 80
+    repeat: false
+    onTriggered: {
+      if (!key) return
+      if (root.pendingDismissKey === key) {
+        root.pendingDismissKey = ""
+        root.dismissRow(key)
+        root.finishExit(key)
+      }
+      key = ""
+    }
   }
 
   function isExitingKey(key) { return root._exitingKeys[key] === true }
@@ -154,7 +228,7 @@ BarWidget {
       })
     }
     var model = root.notificationService ? root.notificationService.popupModel : null
-    if (!model) { root.syncModel(rows); return }
+    if (!model) { root.syncModel(rows); root.clampSelection(); return }
     for (var i = 0; i < model.count; ++i) {
       var row = model.get(i)
       if (!row || !rowMatches(row)) continue
@@ -173,6 +247,7 @@ BarWidget {
     }
     rows.sort(function(a, b) { return (b.timestamp || 0) - (a.timestamp || 0) })
     root.syncModel(rows)
+    root.clampSelection()
   }
 
   function syncModel(rows) {
@@ -208,8 +283,10 @@ BarWidget {
       if (byKey[key] === undefined) {
         model.append(entry)
         byKey[key] = model.count - 1
-        root._animateKeys[key] = true
-        root.animateKeyExpiry.restart()
+        if (!root._suppressInsertAnimation) {
+          root._animateKeys[key] = true
+          root.animateKeyExpiry.restart()
+        }
       } else {
         var idx = byKey[key]
         var cur = model.get(idx)
@@ -267,11 +344,24 @@ BarWidget {
   function finishExit(rowKey) {
     delete root._exitingKeys[rowKey]
     root.rebuildRows()
+    root.clampSelection()
   }
 
   function clearSearch() {
+    // onQueryChanged handles the clean rebuild (no overlap artifacts).
+    searchField.text = ""
+    root.query = ""
+  }
+
+  function resetSearchState() {
+    // Used when closing the panel: clear filter silently.
+    root._suppressInsertAnimation = true
     root.query = ""
     searchField.text = ""
+    root.rowsModel.clear()
+    root._exitingKeys = ({})
+    root._animateKeys = ({})
+    root._suppressInsertAnimation = false
   }
 
   function clearAll() {
@@ -280,6 +370,8 @@ BarWidget {
     if (typeof root.notificationService.clearHistory === "function") root.notificationService.clearHistory()
     root.historyRows = []
     root.hiddenHistoryKeys = ({})
+    root.selectedIndex = -1
+    root.unread = false
     rebuildRows()
     // With everything cleared there's nothing left to look at; close the popup.
     root.popupOpen = false
@@ -311,19 +403,38 @@ BarWidget {
     parsed.sort(function(a, b) { return b.timestamp - a.timestamp })
     root.historyRows = parsed.slice(0, root.notificationService && root.notificationService.historyLimit
       ? Number(root.notificationService.historyLimit) : 10)
-    rebuildRows()
+    if (root.popupOpen) root.rerenderRowsHard()
+    else rebuildRows()
   }
 
   onPopupOpenChanged: {
     if (popupOpen) {
-      clearSearch()
+      root._suppressInsertAnimation = true
+      root.query = ""
+      searchField.text = ""
       root.rowsModel.clear()
       root._animateKeys = ({})
       root._exitingKeys = ({})
+      root.selectedIndex = -1
       refreshHistory()
       rebuildRows()
+      if (root.rowsModel.count > 0) root.selectedIndex = 0
+      root.clampSelection()
+      root._suppressInsertAnimation = false
+      root.unread = false
     } else {
+      // Avoid a visible "tiles shuffle/overlap" when the panel is dismissed
+      // while a search filter is active: reset search silently and clear the
+      // model so hidden rows don't re-enter during the close transition.
+      root._suppressInsertAnimation = true
+      root._exitingKeys = ({})
+      root._animateKeys = ({})
+      root.selectedIndex = -1
+      root.query = ""
+      searchField.text = ""
       root.rowsModel.clear()
+      root._suppressInsertAnimation = false
+      root.unread = false
     }
   }
 
@@ -356,11 +467,44 @@ BarWidget {
     id: rebuildDebounce
     interval: 80
     repeat: false
-    onTriggered: root.rebuildRows()
+    onTriggered: {
+      var hard = root._hardRebuildPending
+      root._hardRebuildPending = false
+      if (hard) root.rerenderRowsHard()
+      else root.rebuildRows()
+    }
   }
+  property bool _hardRebuildPending: false
   // Model signals can cascade (one in-place update touches several roles);
   // coalesce bursts into a single rebuild instead of one per changed role.
-  function queueRebuild() { rebuildDebounce.restart() }
+  function queueRebuild() {
+    if (root.popupOpen) root._hardRebuildPending = true
+    rebuildDebounce.restart()
+  }
+  function queueHardRebuild() { root._hardRebuildPending = true; rebuildDebounce.restart() }
+
+  function rerenderRowsHard() {
+    // Full clean rerender to avoid overlap when new rows appear / filter changes.
+    root._suppressInsertAnimation = true
+    var prevKey = ""
+    var prev = root.selectedRow()
+    if (prev) prevKey = String(prev.rowKey || "")
+    root._animateKeys = ({})
+    root._exitingKeys = ({})
+    root.rowsModel.clear()
+    rebuildRows()
+    if (prevKey !== "") {
+      var found = -1
+      for (var i = 0; i < root.rowsModel.count; ++i) {
+        if (root.rowsModel.get(i).rowKey === prevKey) { found = i; break }
+      }
+      root.selectedIndex = found >= 0 ? found : (root.rowsModel.count > 0 ? 0 : -1)
+    } else {
+      root.selectedIndex = root.rowsModel.count > 0 ? 0 : -1
+    }
+    root.clampSelection()
+    root._suppressInsertAnimation = false
+  }
 
   function refreshHistory() {
     if (!root.historyDir || historyReader.running) return
@@ -368,7 +512,30 @@ BarWidget {
       "awk 1 \"$1\"/*.json 2>/dev/null || true", "--", root.historyDir]
     historyReader.running = true
   }
-  onQueryChanged: rebuildRows()
+  onQueryChanged: {
+    // Rebuild from scratch on every filter change to avoid overlap/displace
+    // artifacts when rows re-enter (especially when backspacing clears search).
+    root._suppressInsertAnimation = true
+    var prevKey = ""
+    var prev = root.selectedRow()
+    if (prev) prevKey = String(prev.rowKey || "")
+    root.rowsModel.clear()
+    root._animateKeys = ({})
+    root._exitingKeys = ({})
+    rebuildRows()
+    // Restore selection by key if possible, else clamp.
+    if (prevKey !== "") {
+      var found = -1
+      for (var i = 0; i < root.rowsModel.count; ++i) {
+        if (root.rowsModel.get(i).rowKey === prevKey) { found = i; break }
+      }
+      root.selectedIndex = found >= 0 ? found : (root.rowsModel.count > 0 ? 0 : -1)
+    } else {
+      root.selectedIndex = root.rowsModel.count > 0 ? 0 : -1
+    }
+    root.clampSelection()
+    root._suppressInsertAnimation = false
+  }
 
   Process {
     id: historyReader
@@ -381,20 +548,36 @@ BarWidget {
 
   Connections {
     target: root.notificationService ? root.notificationService.popupModel : null
-    function onCountChanged() { root.markUnread(); root.queueRebuild() }
+    function onCountChanged() {
+      root.markUnread()
+      if (root.popupOpen) root.queueHardRebuild()
+      else root.queueRebuild()
+      root.queueHistoryRefresh()
+    }
     function onDataChanged() { root.queueRebuild() }
-    function onRowsInserted() { root.markUnread(); root.queueRebuild() }
+    function onRowsInserted() {
+      root.markUnread()
+      // Hard rerender prevents overlap when a new tile is added while the list is visible.
+      if (root.popupOpen) root.queueHardRebuild()
+      else root.queueRebuild()
+      root.queueHistoryRefresh()
+    }
     function onRowsRemoved() {
       // The removal archives the row into on-disk history, so pull the fresh
       // copy after the model settles; historyChanged usually fires too, but
       // this path catches replay dismissals that never touch historyDir.
-      root.queueRebuild()
+      if (root.popupOpen) root.queueHardRebuild()
+      else root.queueRebuild()
       root.queueHistoryRefresh()
       // A shortcut can dismiss the last toast while the center is closed.
       // No live rows means nothing is unread, regardless of popup state.
       if (root.liveCount === 0) root.unread = false
     }
-    function onModelReset() { root.queueRebuild() }
+    function onModelReset() {
+      if (root.popupOpen) root.queueHardRebuild()
+      else root.queueRebuild()
+      root.queueHistoryRefresh()
+    }
   }
 
   implicitWidth: button.implicitWidth
@@ -512,7 +695,9 @@ BarWidget {
         Layout.fillWidth: true
         placeholderText: "Search notifications"
         activeFocusOnPress: true
-        onTextEdited: root.query = text
+        onTextEdited: {
+          root.query = text
+        }
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {
           if (event.key === Qt.Key_Escape) {
@@ -522,6 +707,32 @@ BarWidget {
               root.close()
             }
             event.accepted = true
+            return
+          }
+
+          var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
+          if (ctrl && (event.key === Qt.Key_J || event.key === Qt.Key_Down)) {
+            root.moveSelection(1)
+            event.accepted = true
+            return
+          }
+          if (ctrl && (event.key === Qt.Key_K || event.key === Qt.Key_Up)) {
+            root.moveSelection(-1)
+            event.accepted = true
+            return
+          }
+          if (ctrl && (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete)) {
+            root.clearAll()
+            event.accepted = true
+            return
+          }
+
+          if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+            if (root.selectedIndex >= 0) {
+              if (ctrl) root.invokeSelected()
+              else root.triggerSelected()
+              event.accepted = true
+            }
           }
         }
       }
@@ -566,21 +777,29 @@ BarWidget {
       }
 
       // ----------------------------------------- list
-      ListView {
-        id: listView
+      Item {
         Layout.fillWidth: true
         Layout.fillHeight: true
-        clip: true
-        spacing: Style.space(8)
-        model: root.rowsModel
-        visible: count > 0
+        visible: listView.count > 0
 
-        addDisplaced: Transition {
-          NumberAnimation { properties: "x,y"; duration: 220; easing.type: Easing.OutCubic }
-        }
-        removeDisplaced: Transition {
-          NumberAnimation { properties: "x,y"; duration: 220; easing.type: Easing.OutCubic }
-        }
+        ListView {
+          id: listView
+          anchors.fill: parent
+          clip: true
+          spacing: Style.space(8)
+          model: root.rowsModel
+          currentIndex: root.selectedIndex
+          highlightFollowsCurrentItem: false
+
+          addDisplaced: Transition {
+            NumberAnimation { properties: "x,y"; duration: 220; easing.type: Easing.OutCubic }
+          }
+          removeDisplaced: Transition {
+            NumberAnimation { properties: "x,y"; duration: 220; easing.type: Easing.OutCubic }
+          }
+          displaced: Transition {
+            NumberAnimation { properties: "x,y"; duration: 220; easing.type: Easing.OutCubic }
+          }
 
         delegate: BorderSurface {
           id: rowCard
@@ -594,18 +813,29 @@ BarWidget {
           required property int urgency
           required property double timestamp
 
+          readonly property bool selected: root.selectedIndex === index
+          function beginDismiss() {
+            if (rowCard.exiting) return
+            rowCard.exiting = true
+            root.dismissRow(rowCard.rowKey)
+            rowCard.opacity = 0
+            rowCard.exitShift = 520
+            exitTimer.start()
+          }
+
           readonly property string smallIconSource: root.notificationIconSource(appIcon)
           readonly property bool hasIcon: glyph === "" && smallIconSource.length > 0
           readonly property string sanitizedBody: NotificationLogic.sanitizeBody(body, app, appIcon)
 
-          // ---- expand on hover ----
+          // ---- expand on hover / selection ----
           readonly property bool hovering: rowHoverArea.containsMouse
           property bool expandArmed: false
-          readonly property bool fullBodyShown: rowCard.hovering && rowCard.expandArmed
+          readonly property bool selectedForExpand: rowCard.selected
+          readonly property bool fullBodyShown: (rowCard.hovering || rowCard.selectedForExpand) && rowCard.expandArmed
 
           Timer {
-            interval: 600
-            running: rowCard.hovering
+            interval: 120
+            running: rowCard.hovering || rowCard.selectedForExpand
             onTriggered: rowCard.expandArmed = true
           }
 
@@ -643,8 +873,8 @@ BarWidget {
           width: listView.width
           implicitHeight: rowContent.implicitHeight + Style.spacing.panelGap
           radius: root.cardRadius
-          color: "transparent"
-          borderSpec: Border.flat(root.colBorder, Style.normalBorderWidth)
+          color: rowCard.selected ? Qt.rgba(root.colAccent.r, root.colAccent.g, root.colAccent.b, 0.10) : "transparent"
+          borderSpec: Border.flat(rowCard.selected ? root.colAccent : root.colBorder, Style.normalBorderWidth)
 
           // Left click dismisses the notification.
           MouseArea {
@@ -652,14 +882,19 @@ BarWidget {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
+            onEntered: root.selectedIndex = rowCard.index
             onExited: rowCard.expandArmed = false
-            onClicked: {
-              if (rowCard.exiting) return
-              rowCard.exiting = true
-              root.dismissRow(rowCard.rowKey)
-              rowCard.opacity = 0
-              rowCard.exitShift = 520
-              exitTimer.start()
+            onClicked: rowCard.beginDismiss()
+          }
+
+          Connections {
+            target: root
+            function onPendingDismissKeyChanged() {
+              if (root.pendingDismissKey === rowCard.rowKey) {
+                pendingDismissFallback.stop()
+                root.pendingDismissKey = ""
+                rowCard.beginDismiss()
+              }
             }
           }
 
@@ -784,6 +1019,36 @@ BarWidget {
 
           }
         }
+        }
+
+        // Bottom inner shadow/fade for depth
+        Rectangle {
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          height: Style.space(28)
+          z: 2
+          opacity: listView.atYEnd ? 0 : 1
+          gradient: Gradient {
+            GradientStop { position: 0.0; color: "transparent" }
+            GradientStop { position: 1.0; color: Qt.rgba(root.colSurface.r, root.colSurface.g, root.colSurface.b, 0.96) }
+          }
+          Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+        }
+
+        Rectangle {
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.top: parent.top
+          height: Style.space(14)
+          z: 2
+          opacity: listView.atYBeginning ? 0 : 0.7
+          gradient: Gradient {
+            GradientStop { position: 0.0; color: Qt.rgba(root.colSurface.r, root.colSurface.g, root.colSurface.b, 0.55) }
+            GradientStop { position: 1.0; color: "transparent" }
+          }
+          Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+        }
       }
 
       // ----------------------------------------- empty state
@@ -814,16 +1079,6 @@ BarWidget {
         }
       }
 
-      // ----------------------------------------- footer legend
-      Text {
-        Layout.fillWidth: true
-        text: "Hover to expand · Left-click to dismiss · Esc closes"
-        font.family: root.bar ? root.bar.fontFamily : ""
-        color: Qt.darker(root.colForeground, 1.55)
-        font.pixelSize: Style.font.caption
-        wrapMode: Text.WordWrap
-        horizontalAlignment: Text.AlignHCenter
-      }
     }
   }
 }
