@@ -371,12 +371,14 @@ Item {
     }
   }
 
-  // Run the popup's click action, then dismiss. Omarchy's own toasts carry the
-  // action as an argv vector in the `execArgv` role (see execArgvFromHints),
-  // which the persistence files preserve, so restored toasts stay clickable.
-  // Third-party clients register a libnotify action under the canonical
-  // identifier "default" instead; that one only works while the sender is live.
-  function invokePopupDefault(index) {
+  // Run the popup's click action, then dismiss (unless skipDismiss is set by a
+  // caller that handles dismissal itself, e.g. to animate the row out).
+  // Omarchy's own toasts carry the action as an argv vector in the `execArgv`
+  // role (see execArgvFromHints), which the persistence files preserve, so
+  // restored toasts stay clickable. Third-party clients register a libnotify
+  // action under the canonical identifier "default" instead; that one only
+  // works while the sender is live.
+  function invokePopupDefault(index, skipDismiss) {
     if (index < 0 || index >= popupModel.count) return
     var entry = popupModel.get(index)
 
@@ -387,7 +389,7 @@ Item {
     var argv = NotificationLogic.parseExecArgv(entry ? entry.execArgv : "")
     if (argv) {
       Util.execArgv(argv)
-      dismissPopup(index)
+      if (!skipDismiss) dismissPopup(index)
       return
     }
     // Restored rows have no live actions, and looking up liveRefs by their
@@ -414,7 +416,7 @@ Item {
     // focus their window. Fall back to focusing the sending app by class so
     // that click-to-jump actually works.
     if (!invoked) focusApp(entry)
-    dismissPopup(index)
+    if (!skipDismiss) dismissPopup(index)
   }
 
   // Try to focus an existing Hyprland window matching the notification's

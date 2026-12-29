@@ -92,15 +92,51 @@ BarWidget {
     pendingDismissFallback.restart()
   }
 
+  function liveIndexForRow(row) {
+    var model = root.notificationService ? root.notificationService.popupModel : null
+    if (!model || !row) return -1
+    var ts = Number(row.timestamp || 0)
+    var app = String(row.app || "")
+    var summary = String(row.summary || "")
+    var idx = Number(row.sourceIndex)
+    if (idx >= 0 && idx < model.count) {
+      var hinted = model.get(idx)
+      if (hinted && Number(hinted.timestamp || 0) === ts
+          && String(hinted.appName || hinted.app || "") === app
+          && String(hinted.summary || "") === summary) {
+        return idx
+      }
+    }
+    // popupModel can shift before rowsModel rebuilds; match by identity so
+    // Ctrl+Enter invokes the same action as clicking that toast.
+    for (var i = 0; i < model.count; ++i) {
+      var entry = model.get(i)
+      if (entry && Number(entry.timestamp || 0) === ts
+          && String(entry.appName || entry.app || "") === app
+          && String(entry.summary || "") === summary) {
+        return i
+      }
+    }
+    return -1
+  }
+
   function invokeSelected() {
     var row = selectedRow()
     if (!row) return
+    var key = String(row.rowKey || "")
+    if (!key || root.isExitingKey(key)) return
     if (row.isLive && root.notificationService && typeof root.notificationService.invokePopupDefault === "function") {
-      var idx = Number(row.sourceIndex)
-      if (idx >= 0) root.notificationService.invokePopupDefault(idx)
-      return
+      var idx = root.liveIndexForRow(row)
+      if (idx >= 0) {
+        // Invoke the action first and let triggerSelected() handle dismissal so
+        // the row animates out. Hide the archived history copy so the
+        // acted-upon notification doesn't reappear in the list.
+        root.hideHistoryEntry(row)
+        root.notificationService.invokePopupDefault(idx, true)
+      }
     }
-    // History rows have no live action; dismiss is the only meaningful action.
+    // History rows have no live action; dismiss the selected row either way.
+    root.triggerSelected()
   }
 
   property var _exitingKeys: ({})
@@ -146,6 +182,13 @@ BarWidget {
   function rowKey(row) {
     return (row.isLive ? "L" : "H") + "|" + String(row.timestamp || 0)
       + "|" + String(row.app || "") + "|" + String(row.summary || "")
+  }
+
+  function hideHistoryEntry(row) {
+    var key = root.historyKey(row)
+    var next = Object.assign({}, root.hiddenHistoryKeys)
+    next[key] = true
+    root.hiddenHistoryKeys = next
   }
 
   // Look up the long-running notifications service through the shell host.
@@ -332,10 +375,7 @@ BarWidget {
         root.notificationService.dismissPopup(found.sourceIndex)
       root.unread = false
     } else {
-      var key = root.historyKey(found)
-      var next = Object.assign({}, root.hiddenHistoryKeys)
-      next[key] = true
-      root.hiddenHistoryKeys = next
+      root.hideHistoryEntry(found)
       if (root.notificationService && typeof root.notificationService.removeHistoryEntry === "function")
         root.notificationService.removeHistoryEntry(found.id)
     }
@@ -711,18 +751,21 @@ BarWidget {
           }
 
           var ctrl = (event.modifiers & Qt.ControlModifier) !== 0
-          if (ctrl && (event.key === Qt.Key_J || event.key === Qt.Key_Down)) {
+          var shift = (event.modifiers & Qt.ShiftModifier) !== 0
+
+          if (event.key === Qt.Key_Down || (ctrl && event.key === Qt.Key_J)) {
             root.moveSelection(1)
             event.accepted = true
             return
           }
-          if (ctrl && (event.key === Qt.Key_K || event.key === Qt.Key_Up)) {
+          if (event.key === Qt.Key_Up || (ctrl && event.key === Qt.Key_K)) {
             root.moveSelection(-1)
             event.accepted = true
             return
           }
-          if (ctrl && (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete)) {
-            root.clearAll()
+          if (ctrl && event.key === Qt.Key_D) {
+            if (shift) root.clearAll()
+            else root.triggerSelected()
             event.accepted = true
             return
           }

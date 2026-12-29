@@ -68,11 +68,12 @@ When the notification center popup is open (search field focused):
 
 | Key | Action |
 |-----|--------|
-| `Ctrl+J` / `Ctrl+Down` | Select next notification |
-| `Ctrl+K` / `Ctrl+Up` | Select previous notification |
+| `Up` / `Down` | Select previous / next notification |
+| `Ctrl+J` / `Ctrl+K` | Select next / previous notification (also `Ctrl+Down` / `Ctrl+Up`) |
 | `Enter` | Dismiss selected notification |
-| `Ctrl+Enter` | Invoke selected live notification action (same as clicking the toast action / open app) |
-| `Ctrl+Backspace` / `Ctrl+Delete` | Clear all notifications |
+| `Ctrl+Enter` | Invoke selected live notification action (same as clicking the toast action / open app), then dismiss it |
+| `Ctrl+D` | Dismiss selected notification (same as `Enter`) |
+| `Ctrl+Shift+D` | Clear all notifications |
 | `Esc` | Clear search (if active), otherwise close popup |
 | `Click` (tile) | Dismiss notification |
 | `Click` (X) | Close popup |
